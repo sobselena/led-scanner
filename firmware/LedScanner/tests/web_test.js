@@ -1,0 +1,32 @@
+const fs=require('node:fs');
+const vm=require('node:vm');
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const header=fs.readFileSync(path.join(__dirname,'../WebPage.h'),'utf8');
+const html=header.split('R"LEDWEB(')[1].split(')LEDWEB";')[0];
+const js=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+new vm.Script(js); // Синтаксис всей страницы, включая сетевые обработчики.
+const elements=new Map();
+const context={document:{getElementById(id){if(!elements.has(id))elements.set(id,{});return elements.get(id)}}};
+vm.runInNewContext(js.replace(/boot\(\);\s*$/,'')+'\nglobalThis.testApi={analyze,parseCSV};',context);
+const {analyze,parseCSV}=context.testApi;
+const points=[];
+for(let a=-90;a<=90;++a){const signal=Math.exp(-.5*(a/15)**2);points.push([a,.02,.02+signal,signal,null,.00001])}
+const d=analyze(points,'Gaussian');
+assert.equal(d.valid,true);assert.ok(Math.abs(d.fwhm-35.3223)<.03);assert.ok(Math.abs(d.asymmetry)<1e-8);
+const csvHeader='target_angle_deg,actual_angle_deg,dark_v,light_v,signal_v,normalized,noise_v';
+const csv=csvHeader+'\r\n'+points.map(p=>[p[0],p[0],p[1],p[2],p[3],p[4],p[5]].join(',')).join('\r\n');
+const restored=parseCSV('\uFEFF'+csv,'Saved');assert.ok(Math.abs(restored.fwhm-d.fwhm)<1e-8);
+assert.throws(()=>parseCSV('wrong\n1,2','X'));
+assert.throws(()=>parseCSV(csvHeader+'\n'+Array(3).fill('0,0,0,0,1,1,0').join('\n'),'X'));
+assert.throws(()=>parseCSV(csv.replace('0.02','NaN'),'X'));
+assert.throws(()=>parseCSV(csv.replace('0.00001','-1'),'X'));
+const dark=analyze(points.map(p=>[p[0],0,0,-.01,null,.001]),'Dark');
+assert.equal(dark.valid,false);assert.equal(dark.points[0][4],null);
+const flat=analyze(points.map(p=>[p[0],0,1,1,null,0]),'Flat');
+assert.equal(flat.fwhm,null);
+const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]);
+assert.equal(new Set(ids).size,ids.length,'HTML IDs must be unique');
+for(const match of js.matchAll(/\$\('([^']+)'\)/g))assert.ok(ids.includes(match[1]),'Missing DOM element: '+match[1]);
+assert.ok(!/<script[^>]+src=|<link[^>]+href=/.test(html),'Must work without CDN');
+console.log('PASS: JS syntax, Gaussian analysis, CSV round trip and invalid input, DOM references, offline assets.');
